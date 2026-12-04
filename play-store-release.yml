@@ -105,11 +105,55 @@ jobs:
           set -euo pipefail
           "$GODOT_BIN" --headless --path . --export-release "Android APK" build/WORLD_LIFE_3D_v1.0.1_release.apk
 
-      - name: Export signed Google Play AAB
+            - name: Export Signed Google Play AAB
         shell: bash
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ runner.temp }}/worldlife3d-upload.jks
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --export-release "Google Play AAB" build/WORLD_LIFE_3D_v1.0.1_release.aab
+
+          KEYSTORE="$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
+          ALIAS="$GODOT_ANDROID_KEYSTORE_RELEASE_USER"
+          PASSWORD="$GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD"
+
+          echo "Checking release keystore..."
+
+          test -s "$KEYSTORE"
+          test -n "$ALIAS"
+          test -n "$PASSWORD"
+
+          keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass "$PASSWORD" \
+            -alias "$ALIAS"
+
+          echo "Checking private key password..."
+
+          keytool -certreq \
+            -alias "$ALIAS" \
+            -keystore "$KEYSTORE" \
+            -storepass "$PASSWORD" \
+            -keypass "$PASSWORD" \
+            -file "$RUNNER_TEMP/release-check.csr"
+
+          test -s "$RUNNER_TEMP/release-check.csr"
+
+          echo "Release signing credentials verified."
+
+          mkdir -p build
+
+          "$GODOT_BIN" \
+            --headless \
+            --path "$GITHUB_WORKSPACE" \
+            --export-release "Google Play AAB" \
+            build/WORLD_LIFE_3D-release.aab
+
+          test -s build/WORLD_LIFE_3D-release.aab
+
+          echo "Signed AAB exported successfully."
+          ls -lh build/WORLD_LIFE_3D-release.aab
 
       - name: Verify release outputs
         shell: bash
