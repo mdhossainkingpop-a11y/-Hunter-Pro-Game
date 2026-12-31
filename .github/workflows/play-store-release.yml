@@ -1,0 +1,157 @@
+
+name: WORLD LIFE 3D - Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Packages
+        run: |
+          sdkmanager "platform-tools"
+          sdkmanager "platforms;android-36"
+          sdkmanager "build-tools;36.0.0"
+
+      - name: Download Godot 4.4.1
+        run: |
+          wget -q \
+            https://github.com/godotengine/godot-builds/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip \
+            -O godot.zip
+          unzip -q godot.zip -d godot-bin
+          chmod +x godot-bin/Godot_v4.4.1-stable_linux.x86_64
+          sudo mv godot-bin/Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
+
+      - name: Install Godot Export Templates
+        run: |
+          wget -q \
+            https://github.com/godotengine/godot-builds/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz \
+            -O templates.tpz
+          mkdir -p /tmp/godot-templates
+          unzip -q templates.tpz -d /tmp/godot-templates
+          mkdir -p ~/.local/share/godot/export_templates/4.4.1.stable
+          cp -r /tmp/godot-templates/templates/. \
+            ~/.local/share/godot/export_templates/4.4.1.stable/
+
+      - name: Configure Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+
+          mkdir -p "$RUNNER_TEMP/keystore"
+
+          printf '%s' "$KEYSTORE_BASE64" |
+            base64 --decode > "$RUNNER_TEMP/keystore/worldlife3d-upload.jks"
+
+          test -s "$RUNNER_TEMP/keystore/worldlife3d-upload.jks"
+
+          keytool -list \
+            -keystore "$RUNNER_TEMP/keystore/worldlife3d-upload.jks" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" >/dev/null
+
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore/worldlife3d-upload.jks" >> "$GITHUB_ENV"
+
+      - name: Configure Godot Export Presets
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -f export_presets.cfg.template
+
+          cp export_presets.cfg.template export_presets.cfg
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path("export_presets.cfg")
+          content = path.read_text()
+
+          replacements = {
+              "keystore/release=": os.environ["KEYSTORE_PATH"],
+              "keystore/release_user=": os.environ["KEY_ALIAS"],
+              "keystore/release_password=": os.environ["KEYSTORE_PASSWORD"],
+          }
+
+          for key, value in replacements.items():
+              escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+              line = f'{key}"{escaped}"'
+              import re
+              pattern = r"(?m)^" + re.escape(key) + r".*$"
+              content, count = re.subn(pattern, lambda _: line, content)
+              if count != 1:
+                  raise RuntimeError(f"Expected one {key} entry, found {count}")
+
+          path.write_text(content)
+          PY
+
+      - name: Verify Godot Project
+        run: |
+          test -f project.godot
+          godot --headless --editor --path . --quit
+
+      - name: Create Build Directory
+        run: mkdir -p build
+
+      - name: Export Android Debug APK
+        run: |
+          godot --headless --path . \
+            --export-debug "Android APK" \
+            build/WORLD_LIFE_3D_v1.2.0.apk
+
+      - name: Export Signed Google Play AAB
+        run: |
+          godot --headless --path . \
+            --export-release "Google Play AAB" \
+            build/WORLD_LIFE_3D_v1.2.0.aab
+
+      - name: Verify APK and AAB
+        run: |
+          test -s build/WORLD_LIFE_3D_v1.2.0.apk
+          test -s build/WORLD_LIFE_3D_v1.2.0.aab
+
+          ls -lh build/
+
+      - name: Upload Android Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WORLD-LIFE-3D-Android-v1.2.0
+          path: |
+            build/WORLD_LIFE_3D_v1.2.0.apk
+            build/WORLD_LIFE_3D_v1.2.0.aab
+          if-no-files-found: error
+          retention-days: 30
